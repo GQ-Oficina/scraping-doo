@@ -1,0 +1,11 @@
+services:
+  api:
+    build: .
+    ports:
+      - "${PORT:-8080}:8080"
+    env_file:
+      - .env
+    volumes:
+      - ./pagina_list:/fixtures/pagina_list:ro
+      - ./pagina_item:/fixtures/pagina_item:ro
+    restart: unless-stopped
