@@ -196,3 +196,48 @@ func TestFormatPriceCents(t *testing.T) {
 		}
 	}
 }
+
+func TestScrapeService_FailsItemWhenAllImagesFailUpload(t *testing.T) {
+	listURL := "https://www.myrealtyrealestate.com/index.php?rtype=list&display=Miami"
+	detailURL := "https://www.myrealtyrealestate.com/property/43-A12044843-1224-s-venetian-way"
+
+	repo := &mockRepo{}
+	svc := application.NewScrapeService(
+		context.Background(),
+		&stubFetcher{pages: map[string]string{listURL: "list", detailURL: "detail"}},
+		&stubParser{
+			listing: domain.ListingPage{
+				Items: []domain.ListingItem{{ExternalID: "A12044843", DetailURL: detailURL}},
+			},
+			props: map[string]domain.Property{
+				detailURL: {
+					ExternalID:     "A12044843",
+					ExternalSource: "myrealtyrealestate.com",
+					ImageURLs:      []string{"https://cdn.example.com/only.jpg"},
+				},
+			},
+		},
+		&stubStorage{failURL: "https://cdn.example.com/only.jpg"},
+		repo,
+		repository.NewMemoryJobStore(),
+		nil,
+		application.ServiceConfig{},
+	)
+
+	job, err := svc.StartScrape(domain.ScrapeRequest{URL: listURL, AccountID: "acc-123"})
+	if err != nil {
+		t.Fatalf("StartScrape failed: %v", err)
+	}
+	svc.Wait()
+
+	finalJob, err := svc.GetJob(job.ID)
+	if err != nil {
+		t.Fatalf("GetJob failed: %v", err)
+	}
+	if finalJob.Status != domain.JobStatusFailed || finalJob.Failed != 1 {
+		t.Fatalf("expected failed job with 1 failed item, got %+v", finalJob)
+	}
+	if len(repo.records) != 0 {
+		t.Fatalf("expected 0 persisted records when all images fail, got %d", len(repo.records))
+	}
+}

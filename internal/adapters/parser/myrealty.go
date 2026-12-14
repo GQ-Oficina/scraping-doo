@@ -34,6 +34,25 @@ func (p *MyRealtyParser) SourceName() string {
 	return sourceDomain
 }
 
+// NormalizeListingURL switches client-rendered rtype=map URLs to server-rendered rtype=list.
+func (p *MyRealtyParser) NormalizeListingURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	if !strings.Contains(strings.ToLower(parsed.Host), sourceDomain) {
+		return rawURL
+	}
+	q := parsed.Query()
+	rtype := strings.ToLower(q.Get("rtype"))
+	if rtype == "map" || rtype == "" {
+		q.Set("rtype", "list")
+		parsed.RawQuery = q.Encode()
+		return parsed.String()
+	}
+	return rawURL
+}
+
 // ParseListing extracts property card summaries and next-page URL from a search listing HTML page.
 func (p *MyRealtyParser) ParseListing(r io.Reader, baseURL string) (domain.ListingPage, error) {
 	doc, err := goquery.NewDocumentFromReader(r)
@@ -46,16 +65,24 @@ func (p *MyRealtyParser) ParseListing(r io.Reader, baseURL string) (domain.Listi
 	}
 
 	seen := make(map[string]struct{})
+	addItem := func(item domain.ListingItem) {
+		if item.DetailURL == "" {
+			return
+		}
+		if _, exists := seen[item.DetailURL]; exists {
+			return
+		}
+		seen[item.DetailURL] = struct{}{}
+		page.Items = append(page.Items, item)
+	}
+
+	// Map view cards (#map-listings-container .card)
 	doc.Find("#map-listings-container .card").Each(func(_ int, card *goquery.Selection) {
 		detailHref, _ := card.Find("a#mapListingDetailsLink").Attr("href")
 		detailURL := resolveURL(baseURL, strings.TrimSpace(detailHref))
 		if detailURL == "" {
 			return
 		}
-		if _, exists := seen[detailURL]; exists {
-			return
-		}
-		seen[detailURL] = struct{}{}
 
 		extID := extractCardExternalID(card, detailURL)
 		city := normalizeSpace(card.Find(".card-body .card-title .card-city").First().Text())
@@ -70,7 +97,7 @@ func (p *MyRealtyParser) ParseListing(r io.Reader, baseURL string) (domain.Listi
 
 		propType, sqft, beds, baths := extractCardMetrics(card)
 
-		page.Items = append(page.Items, domain.ListingItem{
+		addItem(domain.ListingItem{
 			ExternalID: extID,
 			DetailURL:  detailURL,
 			Title:      title,
@@ -81,6 +108,63 @@ func (p *MyRealtyParser) ParseListing(r io.Reader, baseURL string) (domain.Listi
 			Beds:       beds,
 			Baths:      baths,
 			ThumbURL:   thumbURL,
+		})
+	})
+
+	// SSR list view rows (.listing-row)
+	doc.Find(".listing-row").Each(func(_ int, row *goquery.Selection) {
+		detailHref, _ := row.Find(`a[href*="/property/"]`).First().Attr("href")
+		detailURL := resolveURL(baseURL, strings.TrimSpace(detailHref))
+		if detailURL == "" {
+			return
+		}
+		extID, _ := row.Find("[data-mlsid]").First().Attr("data-mlsid")
+		extID = strings.TrimSpace(extID)
+		if extID == "" {
+			extID = extractMLSFromURL(detailURL)
+		}
+		city := normalizeSpace(row.Find(".listing-row-content h3 a").First().Text())
+		priceRaw := normalizeSpace(row.Find(".listing-row-content h4").First().Text())
+		thumbStyle, _ := row.Find(".listing-row-image").First().Attr("style")
+		addItem(domain.ListingItem{
+			ExternalID: extID,
+			DetailURL:  detailURL,
+			Title:      city,
+			City:       city,
+			PriceRaw:   priceRaw,
+			ThumbURL:   extractBackgroundURL(thumbStyle),
+		})
+	})
+
+	// SSR grid view boxes (.listing-box)
+	doc.Find(".listing-box").Each(func(_ int, box *goquery.Selection) {
+		detailHref, _ := box.Attr("data-link")
+		if strings.TrimSpace(detailHref) == "" {
+			detailHref, _ = box.Find(`a[href*="/property/"]`).First().Attr("href")
+		}
+		detailURL := resolveURL(baseURL, strings.TrimSpace(detailHref))
+		if detailURL == "" {
+			return
+		}
+		extID, _ := box.Find("[data-mlsid]").First().Attr("data-mlsid")
+		extID = strings.TrimSpace(extID)
+		if extID == "" {
+			extID = extractMLSFromURL(detailURL)
+		}
+		thumbURL, _ := box.Find(".listing-box-image").First().Attr("data-src")
+		if strings.TrimSpace(thumbURL) == "" {
+			thumbStyle, _ := box.Find(".listing-box-image").First().Attr("style")
+			thumbURL = extractBackgroundURL(thumbStyle)
+		}
+		city := normalizeSpace(box.Find(".listing-box-title, .card-city").First().Text())
+		priceRaw := normalizeSpace(box.Find(".listing-box-price, .card-price").First().Text())
+		addItem(domain.ListingItem{
+			ExternalID: extID,
+			DetailURL:  detailURL,
+			Title:      city,
+			City:       city,
+			PriceRaw:   priceRaw,
+			ThumbURL:   strings.TrimSpace(thumbURL),
 		})
 	})
 
@@ -317,6 +401,13 @@ func extractCardMetrics(card *goquery.Selection) (propType, sqft, beds, baths st
 }
 
 func extractNextPageURL(doc *goquery.Document, baseURL string) string {
+	// SSR list/grid pagination uses Bootstrap ul.pagination with li.page-item.active.
+	if nextHref, ok := doc.Find("ul.pagination li.page-item.active").First().Next().Find("a.page-link").Attr("href"); ok {
+		if trimmed := strings.TrimSpace(nextHref); trimmed != "" {
+			return resolveURL(baseURL, trimmed)
+		}
+	}
+
 	next := doc.Find(".paginationjs-next").First()
 	if next.Length() == 0 || next.HasClass("disabled") {
 		return ""

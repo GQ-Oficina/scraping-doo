@@ -53,10 +53,18 @@ func loadDotEnv(path string) error {
 }
 
 func parseEnvValue(raw string) string {
-	if len(raw) >= 2 {
-		if (raw[0] == '"' && raw[len(raw)-1] == '"') || (raw[0] == '\'' && raw[len(raw)-1] == '\'') {
-			return raw[1 : len(raw)-1]
+	if len(raw) >= 2 && (raw[0] == '"' || raw[0] == '\'') {
+		quote := raw[0]
+		if end := strings.IndexByte(raw[1:], quote); end >= 0 {
+			// Ignore inline comments after closing quotes (e.g. KEY="value" # note).
+			after := strings.TrimSpace(raw[end+2:])
+			if after == "" || strings.HasPrefix(after, "#") {
+				return raw[1 : end+1]
+			}
 		}
+	}
+	if idx := strings.Index(raw, " #"); idx >= 0 {
+		raw = strings.TrimSpace(raw[:idx])
 	}
 	return raw
 }

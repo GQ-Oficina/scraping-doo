@@ -22,6 +22,7 @@ func TestLoadDotEnv(t *testing.T) {
 DATABASE_URL=postgres://user:pass@localhost:5432/db
 LOCAL_LIST_FIXTURE="./pagina_list/Multi-Family, Single Family, Condos, Townhouse in Miami FL.html"
 export S3_BUCKET='my-bucket'
+AWS_ACCESS_KEY_ID="minioadmin" # trailing comment
 EXISTING_VAR=from-file
 `
 		if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
@@ -29,7 +30,7 @@ EXISTING_VAR=from-file
 		}
 
 		t.Setenv("EXISTING_VAR", "from-os")
-		for _, k := range []string{"DATABASE_URL", "LOCAL_LIST_FIXTURE", "S3_BUCKET"} {
+		for _, k := range []string{"DATABASE_URL", "LOCAL_LIST_FIXTURE", "S3_BUCKET", "AWS_ACCESS_KEY_ID"} {
 			t.Setenv(k, "")
 			os.Unsetenv(k)
 		}
@@ -45,6 +46,7 @@ EXISTING_VAR=from-file
 			{key: "DATABASE_URL", want: "postgres://user:pass@localhost:5432/db"},
 			{key: "LOCAL_LIST_FIXTURE", want: "./pagina_list/Multi-Family, Single Family, Condos, Townhouse in Miami FL.html"},
 			{key: "S3_BUCKET", want: "my-bucket"},
+			{key: "AWS_ACCESS_KEY_ID", want: "minioadmin"},
 			{key: "EXISTING_VAR", want: "from-os"},
 		}
 		for _, tc := range cases {

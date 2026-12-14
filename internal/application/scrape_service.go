@@ -182,6 +182,9 @@ func (s *ScrapeService) collectListings(ctx context.Context, startURL string, ma
 	visitedPages := make(map[string]struct{})
 	seenDetails := make(map[string]struct{})
 	currentURL := startURL
+	if normalizer, ok := s.parser.(interface{ NormalizeListingURL(string) string }); ok {
+		currentURL = normalizer.NormalizeListingURL(currentURL)
+	}
 
 	for pageNum := 0; pageNum < maxPages && currentURL != ""; pageNum++ {
 		if _, visited := visitedPages[currentURL]; visited {
@@ -302,6 +305,9 @@ func (s *ScrapeService) processSingleItem(
 
 	keyPrefix := path.Join("products", sanitizeKeySegment(req.AccountID), sanitizeKeySegment(prop.ExternalSource), sanitizeKeySegment(prop.ExternalID))
 	uploadedURLs := s.uploadImagesConcurrently(ctx, prop.ImageURLs, keyPrefix)
+	if len(prop.ImageURLs) > 0 && len(uploadedURLs) == 0 {
+		return 0, fmt.Errorf("all %d image uploads failed", len(prop.ImageURLs))
+	}
 
 	record := buildProductRecord(req, prop, uploadedURLs, time.Now().UTC())
 	if err := s.repo.UpsertProduct(ctx, record); err != nil {

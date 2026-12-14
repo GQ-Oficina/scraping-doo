@@ -76,6 +76,94 @@ func TestParseListing_FixturesAndEdgeCases(t *testing.T) {
 			t.Errorf("expected empty NextPageURL when disabled, got %q", got.NextPageURL)
 		}
 	})
+
+	t.Run("parses SSR list view and bootstrap pagination", func(t *testing.T) {
+		html := `
+		<strong class="results-count">4,800</strong>
+		<div class="listing-row">
+			<div class="listing-row-inner">
+				<div class="listing-row-image" style="background-image: url('https://cdn.example.com/1.jpg');">
+					<span class="listing-row-image-links">
+						<a href="/property/43-A11740746-301-sw-8th-st-miami-FL-33130">View Details</a>
+						<a data-mlsid="A11740746">Save</a>
+					</span>
+				</div>
+				<div class="listing-row-content">
+					<h3><a href="/property/43-A11740746-301-sw-8th-st-miami-FL-33130">Miami, FL</a></h3>
+					<h4>$68,000,000</h4>
+				</div>
+			</div>
+		</div>
+		<ul class="pagination">
+			<li class="page-item active"><a class="page-link" href="">1</a></li>
+			<li class="page-item"><a class="page-link" href="https://www.myrealtyrealestate.com/index.php?advanced=1&rtype=list&display=Miami&page=2">2</a></li>
+		</ul>`
+
+		p := parser.NewMyRealtyParser()
+		got, err := p.ParseListing(strings.NewReader(html), "https://www.myrealtyrealestate.com/index.php?rtype=list")
+		if err != nil {
+			t.Fatalf("ParseListing error: %v", err)
+		}
+		if got.TotalResults != 4800 || len(got.Items) != 1 {
+			t.Fatalf("unexpected result: total=%d items=%d", got.TotalResults, len(got.Items))
+		}
+		if got.Items[0].ExternalID != "A11740746" || got.Items[0].PriceRaw != "$68,000,000" {
+			t.Errorf("unexpected list item: %+v", got.Items[0])
+		}
+		if !strings.Contains(got.NextPageURL, "page=2") {
+			t.Errorf("expected page=2 NextPageURL, got %q", got.NextPageURL)
+		}
+	})
+
+	t.Run("parses SSR grid view", func(t *testing.T) {
+		html := `
+		<div class="listing-box" data-link="/property/43-A999-test-miami">
+			<div class="listing-box-image" data-src="https://cdn.example.com/grid.jpg" data-mlsid="A999"></div>
+		</div>`
+
+		p := parser.NewMyRealtyParser()
+		got, err := p.ParseListing(strings.NewReader(html), "https://www.myrealtyrealestate.com/index.php?rtype=grid")
+		if err != nil {
+			t.Fatalf("ParseListing error: %v", err)
+		}
+		if len(got.Items) != 1 || got.Items[0].ExternalID != "A999" || got.Items[0].ThumbURL != "https://cdn.example.com/grid.jpg" {
+			t.Fatalf("unexpected grid items: %+v", got.Items)
+		}
+	})
+}
+
+func TestNormalizeListingURL(t *testing.T) {
+	p := parser.NewMyRealtyParser()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "rewrites rtype=map to rtype=list",
+			in:   "https://www.myrealtyrealestate.com/index.php?advanced=1&rtype=map&display=Miami",
+			want: "rtype=list",
+		},
+		{
+			name: "keeps rtype=grid unchanged",
+			in:   "https://www.myrealtyrealestate.com/index.php?advanced=1&rtype=grid&display=Miami",
+			want: "rtype=grid",
+		},
+		{
+			name: "ignores other domains",
+			in:   "https://example.com/index.php?rtype=map",
+			want: "https://example.com/index.php?rtype=map",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.NormalizeListingURL(tc.in)
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("NormalizeListingURL(%q) = %q, want substring %q", tc.in, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestParseProperty_SavedSnapshot(t *testing.T) {
