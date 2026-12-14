@@ -7,7 +7,7 @@ Asynchronous Go microservice that scrapes real-estate listing URLs, uploads prop
 Hexagonal (Ports & Adapters) layout:
 - `internal/domain`: core entities (`ListingPage`, `Property`, `ProductRecord`, `ScrapeJob`) and ports (`HTMLFetcher`, `SiteParser`, `ImageStorage`, `ProductRepository`, `JobStore`).
 - `internal/application`: `ScrapeService` async orchestration with bounded worker pools for detail fetching and S3 uploads, plus decimal price formatting (`"50000000.00"`).
-- `internal/adapters/fetcher`: `HTTPFetcher` for live requests and `LocalFixtureFetcher` for offline testing with `pagina_list` / `pagina_item`.
+- `internal/adapters/fetcher`: `HTTPFetcher` for live requests, `RodFetcher` (go-rod/Chromium) for Cloudflare-protected pages, and `LocalFixtureFetcher` for offline testing with `pagina_list` / `pagina_item`.
 - `internal/adapters/parser`: `MyRealtyParser` (`goquery`) for `myrealtyrealestate.com`.
 - `internal/adapters/storage`: `S3ImageStorage` (`aws-sdk-go-v2`) and `PassthroughStorage`.
 - `internal/adapters/repository`: `PostgresProductRepository` (`pgx/v5`) and `MemoryJobStore`.
@@ -35,6 +35,19 @@ Copy `.env.example` to `.env`, configure `DATABASE_URL` and S3 variables, and ru
 ```bash
 docker compose up --build
 ```
+
+## Fetcher options
+
+- `FETCHER=http` (default): plain HTTP client.
+- `FETCHER=rod`: renders pages with a real Chromium browser via go-rod (useful for Cloudflare JS challenges).
+- `LOCAL_LIST_FIXTURE` / `LOCAL_ITEM_FIXTURE`: local HTML snapshots take precedence for offline demos.
+
+ROD-related env vars:
+
+- `ROD_BROWSER_BIN`: Chromium/Chrome binary path (optional; Docker image defaults to `/usr/bin/chromium-browser`).
+- `ROD_HEADLESS`: run browser headless (`true` by default).
+- `ROD_TIMEOUT_SECONDS`: navigation/challenge timeout in seconds (`45` by default).
+- `SCRAPER_USER_AGENT`: optional user agent used by HTTP and ROD fetchers.
 
 To run the unit tests inside a Go container:
 

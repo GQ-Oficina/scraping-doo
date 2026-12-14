@@ -212,6 +212,7 @@ func (s *ScrapeService) collectListings(ctx context.Context, startURL string, ma
 
 		for _, item := range page.Items {
 			if _, exists := seenDetails[item.DetailURL]; exists {
+				s.logger.Info("duplicate listing skipped (same scrape run)", "detail_url", item.DetailURL, "page_url", currentURL)
 				continue
 			}
 			seenDetails[item.DetailURL] = struct{}{}

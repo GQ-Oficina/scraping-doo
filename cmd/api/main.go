@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,10 +26,25 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	bootstrapLogger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := loadDotEnv(".env"); err != nil {
-		logger.Warn("failed to load .env file", "error", err)
+		bootstrapLogger.Warn("failed to load .env file", "error", err)
 	}
+
+	logWriter, logFile, err := buildLogWriter()
+	if err != nil {
+		bootstrapLogger.Error("failed to configure log file", "error", err)
+		os.Exit(1)
+	}
+	if logFile != nil {
+		defer logFile.Close()
+	}
+
+	logger := slog.New(slog.NewJSONHandler(logWriter, nil))
+	if logFile != nil {
+		logger.Info("log file enabled", "path", logFile.Name())
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -48,7 +66,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	htmlFetcher := buildFetcher(logger)
+	htmlFetcher, err := buildFetcher(logger)
+	if err != nil {
+		logger.Error("failed to initialize html fetcher", "error", err)
+		os.Exit(1)
+	}
 	imgStorage, err := buildStorage(ctx, logger)
 	if err != nil {
 		logger.Error("failed to initialize image storage", "error", err)
@@ -99,17 +121,40 @@ func main() {
 		logger.Error("http shutdown error", "error", err)
 	}
 	svc.Wait()
+	if closer, ok := htmlFetcher.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			logger.Error("failed to close html fetcher", "error", err)
+		}
+	}
 	logger.Info("shutdown complete")
 }
 
-func buildFetcher(logger *slog.Logger) domain.HTMLFetcher {
+func buildFetcher(logger *slog.Logger) (domain.HTMLFetcher, error) {
 	listFixture := os.Getenv("LOCAL_LIST_FIXTURE")
 	itemFixture := os.Getenv("LOCAL_ITEM_FIXTURE")
 	if listFixture != "" || itemFixture != "" {
 		logger.Info("using local HTML fixture fetcher", "list", listFixture, "item", itemFixture)
-		return fetcher.NewLocalFixtureFetcher(listFixture, itemFixture)
+		return fetcher.NewLocalFixtureFetcher(listFixture, itemFixture), nil
 	}
-	return fetcher.NewHTTPFetcher(30*time.Second, os.Getenv("SCRAPER_USER_AGENT"))
+
+	mode := strings.ToLower(strings.TrimSpace(envOrDefault("FETCHER", "http")))
+	switch mode {
+	case "rod":
+		cfg := fetcher.RodFetcherConfig{
+			BrowserBin: strings.TrimSpace(os.Getenv("ROD_BROWSER_BIN")),
+			Headless:   boolPtr(envBool("ROD_HEADLESS", true)),
+			Timeout:    time.Duration(envInt("ROD_TIMEOUT_SECONDS", 45)) * time.Second,
+			UserAgent:  os.Getenv("SCRAPER_USER_AGENT"),
+			Logger:     logger,
+		}
+		logger.Info("using rod browser fetcher", "browser_bin", cfg.BrowserBin, "headless", *cfg.Headless, "timeout", cfg.Timeout.String())
+		return fetcher.NewRodFetcher(cfg)
+	case "http", "":
+		return fetcher.NewHTTPFetcher(30*time.Second, os.Getenv("SCRAPER_USER_AGENT")), nil
+	default:
+		logger.Warn("unknown FETCHER value, falling back to http", "value", mode)
+		return fetcher.NewHTTPFetcher(30*time.Second, os.Getenv("SCRAPER_USER_AGENT")), nil
+	}
 }
 
 func buildStorage(ctx context.Context, logger *slog.Logger) (domain.ImageStorage, error) {
@@ -147,4 +192,43 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return fallback
+	}
+	switch v {
+	case "1", "true", "yes", "y", "on":
+		return true
+	case "0", "false", "no", "n", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func buildLogWriter() (io.Writer, *os.File, error) {
+	path := strings.TrimSpace(os.Getenv("LOG_FILE"))
+	if path == "" {
+		if err := os.MkdirAll("log", 0o755); err != nil {
+			return nil, nil, err
+		}
+		path = filepath.Join("log", "scrappy-"+time.Now().Format("20060102-150405")+".log")
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, nil, err
+	}
+	return io.MultiWriter(os.Stdout, f), f, nil
 }
