@@ -44,6 +44,11 @@ func (s *MemoryJobStore) Get(id string) (domain.ScrapeJob, error) {
 		copy(errsCopy, job.ItemErrors)
 		job.ItemErrors = errsCopy
 	}
+	if len(job.PageErrors) > 0 {
+		pageErrsCopy := make([]string, len(job.PageErrors))
+		copy(pageErrsCopy, job.PageErrors)
+		job.PageErrors = pageErrsCopy
+	}
 	return job, nil
 }
 

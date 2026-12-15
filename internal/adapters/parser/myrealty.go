@@ -168,8 +168,24 @@ func (p *MyRealtyParser) ParseListing(r io.Reader, baseURL string) (domain.Listi
 		})
 	})
 
+	page.TotalPages = extractTotalPages(doc)
 	page.NextPageURL = extractNextPageURL(doc, baseURL)
 	return page, nil
+}
+
+// PageURL builds a listing URL targeting a specific 1-based page number.
+func (p *MyRealtyParser) PageURL(rawURL string, pageNum int) string {
+	if pageNum <= 1 {
+		return rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	q := parsed.Query()
+	q.Set("page", strconv.Itoa(pageNum))
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
 }
 
 // ParseProperty extracts full property attributes, features, price history, and image URLs.
@@ -400,11 +416,29 @@ func extractCardMetrics(card *goquery.Selection) (propType, sqft, beds, baths st
 	return propType, sqft, beds, baths
 }
 
+func extractTotalPages(doc *goquery.Document) int {
+	if lastAttr, ok := doc.Find(".paginationjs-last").First().Attr("data-num"); ok {
+		if n := parseIntDigits(lastAttr); n > 0 {
+			return n
+		}
+	}
+	maxPage := 0
+	doc.Find("ul.pagination li.numpage a.page-link").Each(func(_ int, a *goquery.Selection) {
+		if n := parseIntDigits(a.Text()); n > maxPage {
+			maxPage = n
+		}
+	})
+	return maxPage
+}
+
 func extractNextPageURL(doc *goquery.Document, baseURL string) string {
 	// SSR list/grid pagination uses Bootstrap ul.pagination with li.page-item.active.
-	if nextHref, ok := doc.Find("ul.pagination li.page-item.active").First().Next().Find("a.page-link").Attr("href"); ok {
-		if trimmed := strings.TrimSpace(nextHref); trimmed != "" {
-			return resolveURL(baseURL, trimmed)
+	nextLi := doc.Find("ul.pagination li.page-item.active").First().Next()
+	if nextLi.Length() > 0 && !nextLi.HasClass("disabled") {
+		if nextHref, ok := nextLi.Find("a.page-link").Attr("href"); ok {
+			if trimmed := strings.TrimSpace(nextHref); trimmed != "" {
+				return resolveURL(baseURL, trimmed)
+			}
 		}
 	}
 

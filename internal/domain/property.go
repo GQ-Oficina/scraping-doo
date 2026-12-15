@@ -29,6 +29,7 @@ type ListingItem struct {
 // ListingPage represents a parsed search results page.
 type ListingPage struct {
 	TotalResults int
+	TotalPages   int
 	Items        []ListingItem
 	NextPageURL  string
 }
@@ -70,7 +71,54 @@ type Property struct {
 	ImageURLs       []string
 }
 
-// ProductRecord mirrors the persistence shape required by public."Product".
+// PropertyDraft mirrors the structured real-estate draft stored in PropertyDetail.data.draft.
+type PropertyDraft struct {
+	Name              string            `json:"name"`
+	PublicDescription string            `json:"publicDescription"`
+	ListingType       string            `json:"listingType"`
+	Category          string            `json:"category"`
+	Group             string            `json:"group"`
+	Type              string            `json:"type"`
+	OwnerContactID    string            `json:"ownerContactId"`
+	AssignedToID      string            `json:"assignedToId"`
+	AgentsID          []string          `json:"agentsId"`
+	AskingPrice       string            `json:"askingPrice"`
+	Currency          string            `json:"currency"`
+	IsActive          bool              `json:"isActive"`
+	CommercialStatus  string            `json:"commercialStatus"`
+	PublicationStatus string            `json:"publicationStatus"`
+	PublicListing     bool              `json:"publicListing"`
+	AIEnabled         bool              `json:"aiEnabled"`
+	Channels          []string          `json:"channels"`
+	Fields            map[string]any    `json:"fields"`
+	Extras            map[string]any    `json:"extras"`
+	PhotoDetails      map[string]string `json:"photoDetails"`
+}
+
+// PropertyDetailHistoryEntry captures schema/type transition snapshots in PropertyDetail.data.history.
+type PropertyDetailHistoryEntry struct {
+	At                  string         `json:"at"`
+	PreviousType        string         `json:"previousType"`
+	PreviousListingType string         `json:"previousListingType"`
+	Values              map[string]any `json:"values"`
+	PreviousPrice       string         `json:"previousPrice,omitempty"`
+	Currency            string         `json:"currency,omitempty"`
+}
+
+// StoredProperty matches the JSONB payload stored in public."PropertyDetail".data.
+type StoredProperty struct {
+	Draft   PropertyDraft                `json:"draft"`
+	History []PropertyDetailHistoryEntry `json:"history"`
+	Legacy  map[string]any               `json:"legacy"`
+}
+
+// PropertyDetailRecord carries the managed real-estate detail and idempotent creationKey.
+type PropertyDetailRecord struct {
+	CreationKey string
+	Data        StoredProperty
+}
+
+// ProductRecord mirrors the persistence shape required by public."Product" and public."PropertyDetail".
 type ProductRecord struct {
 	ID             string
 	AccountID      string
@@ -89,6 +137,7 @@ type ProductRecord struct {
 	ExternalID     string
 	ExternalSource string
 	LastSyncedAt   time.Time
+	PropertyDetail *PropertyDetailRecord
 }
 
 // JobStatus represents the lifecycle state of an asynchronous scrape job.
@@ -108,22 +157,27 @@ type ScrapeRequest struct {
 	CategoryID   *string `json:"categoryId,omitempty"`
 	AssignedToID *string `json:"assignedToId,omitempty"`
 	MaxPages     int     `json:"maxPages,omitempty"`
+	ScrapeAll    bool    `json:"scrapeAll,omitempty"`
 }
 
 // ScrapeJob tracks progress and outcomes for an asynchronous scrape execution.
 type ScrapeJob struct {
-	ID            string    `json:"id"`
-	Status        JobStatus `json:"status"`
-	SourceURL     string    `json:"sourceUrl"`
-	AccountID     string    `json:"accountId"`
-	TotalFound    int       `json:"totalFound"`
-	Processed     int       `json:"processed"`
-	Succeeded     int       `json:"succeeded"`
-	Failed        int       `json:"failed"`
-	ImagesSaved   int       `json:"imagesSaved"`
-	ErrorMessage  string    `json:"errorMessage,omitempty"`
-	ItemErrors    []string  `json:"itemErrors,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
-	CompletedAt   *time.Time `json:"completedAt,omitempty"`
+	ID             string     `json:"id"`
+	Status         JobStatus  `json:"status"`
+	SourceURL      string     `json:"sourceUrl"`
+	AccountID      string     `json:"accountId"`
+	TotalResults   int        `json:"totalResults"`
+	EstimatedPages int        `json:"estimatedPages"`
+	PagesProcessed int        `json:"pagesProcessed"`
+	TotalFound     int        `json:"totalFound"`
+	Processed      int        `json:"processed"`
+	Succeeded      int        `json:"succeeded"`
+	Failed         int        `json:"failed"`
+	ImagesSaved    int        `json:"imagesSaved"`
+	ErrorMessage   string     `json:"errorMessage,omitempty"`
+	ItemErrors     []string   `json:"itemErrors,omitempty"`
+	PageErrors     []string   `json:"pageErrors,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	CompletedAt    *time.Time `json:"completedAt,omitempty"`
 }

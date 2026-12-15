@@ -54,11 +54,8 @@ func NewScrapeService(
 	if cfg.ImageConcurrency <= 0 {
 		cfg.ImageConcurrency = 4
 	}
-	if cfg.DefaultMaxPages <= 0 {
-		cfg.DefaultMaxPages = 1
-	}
 	if cfg.MaxAllowedPages <= 0 {
-		cfg.MaxAllowedPages = 20
+		cfg.MaxAllowedPages = 200
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -136,13 +133,21 @@ func (s *ScrapeService) validateRequest(req *domain.ScrapeRequest) error {
 	if req.AccountID == "" {
 		return fmt.Errorf("%w: accountId is required", domain.ErrInvalidInput)
 	}
-	if req.MaxPages <= 0 {
-		req.MaxPages = s.cfg.DefaultMaxPages
+	if req.ScrapeAll || req.MaxPages <= 0 {
+		if !req.ScrapeAll && s.cfg.DefaultMaxPages > 0 {
+			req.MaxPages = s.cfg.DefaultMaxPages
+		} else {
+			req.MaxPages = s.cfg.MaxAllowedPages
+		}
 	}
 	if req.MaxPages > s.cfg.MaxAllowedPages {
 		req.MaxPages = s.cfg.MaxAllowedPages
 	}
 	return nil
+}
+
+type listingPageURLBuilder interface {
+	PageURL(rawURL string, pageNum int) string
 }
 
 func (s *ScrapeService) executeJob(ctx context.Context, jobID string, req domain.ScrapeRequest) {
@@ -151,18 +156,94 @@ func (s *ScrapeService) executeJob(ctx context.Context, jobID string, req domain
 		j.UpdatedAt = time.Now().UTC()
 	})
 
-	items, err := s.collectListings(ctx, req.URL, req.MaxPages)
-	if err != nil {
-		s.failJob(jobID, fmt.Sprintf("collect listings: %v", err))
-		return
+	startURL := req.URL
+	if normalizer, ok := s.parser.(interface{ NormalizeListingURL(string) string }); ok {
+		startURL = normalizer.NormalizeListingURL(startURL)
 	}
 
-	_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
-		j.TotalFound = len(items)
-		j.UpdatedAt = time.Now().UTC()
-	})
+	visitedPages := make(map[string]struct{})
+	seenDetails := make(map[string]struct{})
+	currentURL := startURL
+	totalResults := 0
+	estimatedPages := 0
+	consecutiveFailures := 0
+	consecutiveEmpty := 0
 
-	s.processItemsConcurrently(ctx, jobID, req, items)
+	for pageIndex := 1; pageIndex <= req.MaxPages && currentURL != "" && ctx.Err() == nil; pageIndex++ {
+		if _, visited := visitedPages[currentURL]; visited {
+			break
+		}
+		visitedPages[currentURL] = struct{}{}
+
+		page, err := s.fetchAndParsePageWithRetry(ctx, currentURL, 2)
+		if err != nil {
+			if pageIndex == 1 {
+				s.failJob(jobID, fmt.Sprintf("collect listings: %v", err))
+				return
+			}
+			consecutiveFailures++
+			s.logger.Warn("failed listing page after retry",
+				"url", currentURL, "page", pageIndex, "error", err)
+			_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
+				j.PagesProcessed++
+				j.UpdatedAt = time.Now().UTC()
+				if len(j.PageErrors) < 50 {
+					j.PageErrors = append(j.PageErrors, fmt.Sprintf("page %d (%s): %v", pageIndex, currentURL, err))
+				}
+			})
+			if consecutiveFailures >= 3 {
+				break
+			}
+			currentURL = s.fallbackNextPageURL(startURL, pageIndex+1, estimatedPages, totalResults, jobID)
+			continue
+		}
+		consecutiveFailures = 0
+
+		if totalResults == 0 && page.TotalResults > 0 {
+			totalResults = page.TotalResults
+		}
+		if estimatedPages == 0 {
+			estimatedPages = estimateTotalPages(page.TotalPages, totalResults, len(page.Items))
+		}
+
+		newItems := make([]domain.ListingItem, 0, len(page.Items))
+		for _, item := range page.Items {
+			if _, exists := seenDetails[item.DetailURL]; exists {
+				s.logger.Info("duplicate listing skipped (same scrape run)", "detail_url", item.DetailURL, "page_url", currentURL)
+				continue
+			}
+			seenDetails[item.DetailURL] = struct{}{}
+			newItems = append(newItems, item)
+		}
+
+		if len(newItems) == 0 {
+			consecutiveEmpty++
+		} else {
+			consecutiveEmpty = 0
+		}
+
+		_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
+			if j.TotalResults == 0 && totalResults > 0 {
+				j.TotalResults = totalResults
+			}
+			if j.EstimatedPages == 0 && estimatedPages > 0 {
+				j.EstimatedPages = estimatedPages
+			}
+			j.TotalFound += len(newItems)
+			j.PagesProcessed++
+			j.UpdatedAt = time.Now().UTC()
+		})
+
+		s.processItemsConcurrently(ctx, jobID, req, newItems)
+
+		if totalResults > 0 && s.jobProcessedCount(jobID) >= totalResults {
+			break
+		}
+		if consecutiveEmpty >= 2 {
+			break
+		}
+		currentURL = page.NextPageURL
+	}
 
 	_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
 		now := time.Now().UTC()
@@ -177,55 +258,67 @@ func (s *ScrapeService) executeJob(ctx context.Context, jobID string, req domain
 	})
 }
 
-func (s *ScrapeService) collectListings(ctx context.Context, startURL string, maxPages int) ([]domain.ListingItem, error) {
-	var allItems []domain.ListingItem
-	visitedPages := make(map[string]struct{})
-	seenDetails := make(map[string]struct{})
-	currentURL := startURL
-	if normalizer, ok := s.parser.(interface{ NormalizeListingURL(string) string }); ok {
-		currentURL = normalizer.NormalizeListingURL(currentURL)
-	}
-
-	for pageNum := 0; pageNum < maxPages && currentURL != ""; pageNum++ {
-		if _, visited := visitedPages[currentURL]; visited {
-			break
-		}
-		visitedPages[currentURL] = struct{}{}
-
-		body, err := s.fetcher.Fetch(ctx, currentURL)
+func (s *ScrapeService) fetchAndParsePageWithRetry(ctx context.Context, pageURL string, maxAttempts int) (domain.ListingPage, error) {
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		body, err := s.fetcher.Fetch(ctx, pageURL)
 		if err != nil {
-			if pageNum == 0 {
-				return nil, err
+			lastErr = err
+		} else {
+			page, parseErr := s.parser.ParseListing(body, pageURL)
+			body.Close()
+			if parseErr == nil {
+				return page, nil
 			}
-			s.logger.Warn("failed fetching next listing page, stopping pagination",
-				"url", currentURL, "page", pageNum+1, "error", err)
-			break
+			lastErr = parseErr
 		}
-
-		page, parseErr := s.parser.ParseListing(body, currentURL)
-		body.Close()
-		if parseErr != nil {
-			if pageNum == 0 {
-				return nil, parseErr
+		if attempt < maxAttempts {
+			select {
+			case <-ctx.Done():
+				return domain.ListingPage{}, ctx.Err()
+			case <-time.After(250 * time.Millisecond):
 			}
-			s.logger.Warn("failed parsing next listing page, stopping pagination",
-				"url", currentURL, "page", pageNum+1, "error", parseErr)
-			break
 		}
-
-		for _, item := range page.Items {
-			if _, exists := seenDetails[item.DetailURL]; exists {
-				s.logger.Info("duplicate listing skipped (same scrape run)", "detail_url", item.DetailURL, "page_url", currentURL)
-				continue
-			}
-			seenDetails[item.DetailURL] = struct{}{}
-			allItems = append(allItems, item)
-		}
-
-		currentURL = page.NextPageURL
 	}
+	return domain.ListingPage{}, lastErr
+}
 
-	return allItems, nil
+func (s *ScrapeService) fallbackNextPageURL(
+	startURL string,
+	nextPageNum int,
+	estimatedPages int,
+	totalResults int,
+	jobID string,
+) string {
+	builder, ok := s.parser.(listingPageURLBuilder)
+	if !ok {
+		return ""
+	}
+	hasMoreByPages := estimatedPages > 0 && nextPageNum <= estimatedPages
+	hasMoreByResults := totalResults > 0 && s.jobProcessedCount(jobID) < totalResults
+	if !hasMoreByPages && !hasMoreByResults {
+		return ""
+	}
+	return builder.PageURL(startURL, nextPageNum)
+}
+
+func (s *ScrapeService) jobProcessedCount(jobID string) int {
+	job, err := s.jobs.Get(jobID)
+	if err != nil {
+		return 0
+	}
+	return job.Processed
+}
+
+func estimateTotalPages(parsedTotalPages, totalResults, pageSize int) int {
+	estimated := parsedTotalPages
+	if totalResults > 0 && pageSize > 0 {
+		byResults := (totalResults + pageSize - 1) / pageSize
+		if byResults > estimated {
+			estimated = byResults
+		}
+	}
+	return estimated
 }
 
 func (s *ScrapeService) processItemsConcurrently(
@@ -389,38 +482,16 @@ func buildProductRecord(
 	images []string,
 	syncedAt time.Time,
 ) domain.ProductRecord {
-	isActive := !strings.EqualFold(prop.ListingStatus, "Sold") && !strings.EqualFold(prop.ListingStatus, "Closed")
-	stock := 0
-	if isActive {
-		stock = 1
-	}
-
 	currency := prop.Currency
 	if currency == "" {
 		currency = "USD"
 	}
+	askingPrice := FormatPriceCents(prop.PriceCents)
+	metadata, detail, visible := buildManagedProperty(req, prop, images, askingPrice)
 
-	metadata := map[string]any{
-		"sourceUrl":       prop.SourceURL,
-		"propertyType":    prop.PropertyType,
-		"listingStatus":   prop.ListingStatus,
-		"county":          prop.County,
-		"city":            prop.City,
-		"area":            prop.Area,
-		"neighborhood":    prop.Neighborhood,
-		"zip":             prop.Zip,
-		"yearBuilt":       prop.YearBuilt,
-		"taxes":           prop.Taxes,
-		"bedrooms":        prop.Bedrooms,
-		"fullBathrooms":   prop.FullBathrooms,
-		"halfBathrooms":   prop.HalfBathrooms,
-		"sqft":            prop.SqFt,
-		"latitude":        prop.Latitude,
-		"longitude":       prop.Longitude,
-		"virtualTourUrl":  prop.VirtualTourURL,
-		"attributes":      prop.Attributes,
-		"generalFeatures": prop.GeneralFeatures,
-		"priceHistory":    prop.PriceHistory,
+	stock := 0
+	if visible {
+		stock = 1
 	}
 
 	return domain.ProductRecord{
@@ -429,17 +500,18 @@ func buildProductRecord(
 		AssignedToID:   req.AssignedToID,
 		Name:           prop.Name,
 		Description:    prop.Description,
-		Price:          FormatPriceCents(prop.PriceCents),
+		Price:          askingPrice,
 		SKU:            prop.ExternalID,
 		Stock:          stock,
 		Currency:       currency,
 		Metadata:       metadata,
 		Images:         images,
-		IsActive:       isActive,
+		IsActive:       visible,
 		IsDelete:       false,
 		ExternalID:     prop.ExternalID,
 		ExternalSource: prop.ExternalSource,
 		LastSyncedAt:   syncedAt,
+		PropertyDetail: detail,
 	}
 }
 

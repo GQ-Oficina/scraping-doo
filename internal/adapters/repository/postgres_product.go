@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -67,8 +68,8 @@ func (r *PostgresProductRepository) UpsertProduct(ctx context.Context, record do
 		LIMIT 1
 		FOR UPDATE`
 
-	var existingID string
-	err = tx.QueryRow(ctx, selectExistingSQL, record.AccountID, record.ExternalSource, record.ExternalID).Scan(&existingID)
+	var productID string
+	err = tx.QueryRow(ctx, selectExistingSQL, record.AccountID, record.ExternalSource, record.ExternalID).Scan(&productID)
 	switch {
 	case err == nil:
 		const updateSQL = `
@@ -88,7 +89,7 @@ func (r *PostgresProductRepository) UpsertProduct(ctx context.Context, record do
 			    "updatedAt" = $14
 			WHERE id = $1`
 		if _, err = tx.Exec(ctx, updateSQL,
-			existingID,
+			productID,
 			record.Name,
 			record.Description,
 			record.Price,
@@ -103,13 +104,13 @@ func (r *PostgresProductRepository) UpsertProduct(ctx context.Context, record do
 			syncedAt,
 			now,
 		); err != nil {
-			return fmt.Errorf("update Product %s: %w", existingID, err)
+			return fmt.Errorf("update Product %s: %w", productID, err)
 		}
 
 	case errors.Is(err, pgx.ErrNoRows):
-		newID := record.ID
-		if newID == "" {
-			newID, err = generateID()
+		productID = record.ID
+		if productID == "" {
+			productID, err = generateID()
 			if err != nil {
 				return fmt.Errorf("generate product id: %w", err)
 			}
@@ -125,7 +126,7 @@ func (r *PostgresProductRepository) UpsertProduct(ctx context.Context, record do
 				$15, $16, $17, $18, $19
 			)`
 		if _, err = tx.Exec(ctx, insertSQL,
-			newID,
+			productID,
 			record.AccountID,
 			record.Name,
 			record.Description,
@@ -152,10 +153,109 @@ func (r *PostgresProductRepository) UpsertProduct(ctx context.Context, record do
 		return fmt.Errorf("lookup existing Product: %w", err)
 	}
 
+	if record.PropertyDetail != nil {
+		if err = upsertPropertyDetail(ctx, tx, productID, record.AccountID, record.PropertyDetail); err != nil {
+			return err
+		}
+	}
+	if err = upsertPhotoUploads(ctx, tx, productID, record.AccountID, images); err != nil {
+		return err
+	}
+
 	if err = tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
+}
+
+func upsertPropertyDetail(
+	ctx context.Context,
+	tx pgx.Tx,
+	productID string,
+	accountID string,
+	detail *domain.PropertyDetailRecord,
+) error {
+	payload := detail.Data
+
+	// Preserve existing editorial history/legacy snapshots if the property was already managed.
+	var existingHistoryJSON, existingLegacyJSON []byte
+	err := tx.QueryRow(ctx,
+		`SELECT data->'history', data->'legacy' FROM public."PropertyDetail" WHERE "productId" = $1`,
+		productID,
+	).Scan(&existingHistoryJSON, &existingLegacyJSON)
+	if err == nil {
+		if len(existingHistoryJSON) > 0 {
+			var history []domain.PropertyDetailHistoryEntry
+			if uErr := json.Unmarshal(existingHistoryJSON, &history); uErr == nil && history != nil {
+				payload.History = history
+			}
+		}
+		if len(existingLegacyJSON) > 0 {
+			var legacy map[string]any
+			if uErr := json.Unmarshal(existingLegacyJSON, &legacy); uErr == nil && legacy != nil {
+				payload.Legacy = legacy
+			}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lookup PropertyDetail %s: %w", productID, err)
+	}
+
+	if payload.History == nil {
+		payload.History = []domain.PropertyDetailHistoryEntry{}
+	}
+	if payload.Legacy == nil {
+		payload.Legacy = map[string]any{}
+	}
+
+	detailJSON, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal PropertyDetail data: %w", err)
+	}
+
+	var creationKey *string
+	if detail.CreationKey != "" {
+		ck := detail.CreationKey
+		creationKey = &ck
+	}
+
+	const upsertDetailSQL = `
+		INSERT INTO public."PropertyDetail" ("productId", "accountId", data, "creationKey", "updatedAt")
+		VALUES ($1, $2, $3::jsonb, $4, now())
+		ON CONFLICT ("productId") DO UPDATE
+		SET data = EXCLUDED.data,
+		    "creationKey" = COALESCE(public."PropertyDetail"."creationKey", EXCLUDED."creationKey"),
+		    "updatedAt" = now()`
+	if _, err = tx.Exec(ctx, upsertDetailSQL, productID, accountID, detailJSON, creationKey); err != nil {
+		return fmt.Errorf("upsert PropertyDetail %s: %w", productID, err)
+	}
+	return nil
+}
+
+func upsertPhotoUploads(ctx context.Context, tx pgx.Tx, productID, accountID string, images []string) error {
+	if len(images) == 0 {
+		return nil
+	}
+	const upsertPhotoSQL = `
+		INSERT INTO public."PropertyPhotoUpload" ("productId", "accountId", "uploadId", url)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT ("productId", "uploadId") DO UPDATE
+		SET url = EXCLUDED.url`
+
+	for _, imgURL := range images {
+		if imgURL == "" {
+			continue
+		}
+		uploadID := buildPhotoUploadID(imgURL)
+		if _, err := tx.Exec(ctx, upsertPhotoSQL, productID, accountID, uploadID, imgURL); err != nil {
+			return fmt.Errorf("upsert PropertyPhotoUpload %s/%s: %w", productID, uploadID, err)
+		}
+	}
+	return nil
+}
+
+func buildPhotoUploadID(imgURL string) string {
+	sum := sha256.Sum256([]byte(imgURL))
+	return "scrappy-" + hex.EncodeToString(sum[:12])
 }
 
 func generateID() (string, error) {

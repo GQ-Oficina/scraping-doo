@@ -29,11 +29,17 @@ func TestParseListing_FixturesAndEdgeCases(t *testing.T) {
 		if got.TotalResults != 1327 {
 			t.Fatalf("expected TotalResults 1327, got %d", got.TotalResults)
 		}
+		if got.TotalPages != 34 {
+			t.Fatalf("expected TotalPages 34, got %d", got.TotalPages)
+		}
 		if len(got.Items) != 24 {
 			t.Fatalf("expected 24 deduplicated items, got %d", len(got.Items))
 		}
 		if !strings.Contains(got.NextPageURL, "page=2") {
 			t.Fatalf("expected NextPageURL with page=2, got %q", got.NextPageURL)
+		}
+		if page3 := p.PageURL(baseURL, 3); !strings.Contains(page3, "page=3") {
+			t.Fatalf("PageURL(baseURL, 3) = %q, want page=3", page3)
 		}
 
 		first := got.Items[0]
