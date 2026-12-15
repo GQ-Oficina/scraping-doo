@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+!.env.example
+log/
+page_test_check/
+pagina_list/
+pagina_item/
+*.log
+*.html

@@ -2,10 +2,17 @@ services:
   api:
     build: .
     ports:
-      - "${PORT:-8080}:8080"
+      - "${PORT:-5001}:${PORT:-5001}"
     env_file:
       - .env
+    shm_size: "512mb"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./pagina_list:/fixtures/pagina_list:ro
       - ./pagina_item:/fixtures/pagina_item:ro
+      - scrappy_logs:/app/log
     restart: unless-stopped
+
+volumes:
+  scrappy_logs:

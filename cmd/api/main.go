@@ -33,8 +33,8 @@ func main() {
 
 	logWriter, logFile, err := buildLogWriter()
 	if err != nil {
-		bootstrapLogger.Error("failed to configure log file", "error", err)
-		os.Exit(1)
+		bootstrapLogger.Warn("log file disabled, falling back to stdout", "error", err)
+		logWriter = os.Stdout
 	}
 	if logFile != nil {
 		defer logFile.Close()
@@ -92,12 +92,12 @@ func main() {
 		application.ServiceConfig{
 			ItemConcurrency:  envInt("ITEM_CONCURRENCY", 4),
 			ImageConcurrency: envInt("IMAGE_CONCURRENCY", 4),
-			DefaultMaxPages:  envInt("DEFAULT_MAX_PAGES", 1),
-			MaxAllowedPages:  envInt("MAX_ALLOWED_PAGES", 20),
+			DefaultMaxPages:  envInt("DEFAULT_MAX_PAGES", 0),
+			MaxAllowedPages:  envInt("MAX_ALLOWED_PAGES", 200),
 		},
 	)
 
-	port := envOrDefault("PORT", "8080")
+	port := envOrDefault("PORT", "5001")
 	srv := &http.Server{
 		Addr:              ":" + port,
 		Handler:           httpadapter.NewHandler(svc).Routes(),
