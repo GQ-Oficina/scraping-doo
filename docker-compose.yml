@@ -1,8 +1,23 @@
 services:
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      - LOG_LEVEL=info
+      - TZ=America/New_York
+    shm_size: "1gb"
+    ports:
+      - "8191:8191"
+    restart: unless-stopped
+
   api:
     build: .
+    depends_on:
+      - flaresolverr
     ports:
       - "${PORT:-5001}:${PORT:-5001}"
+    environment:
+      - FLARESOLVERR_URL=http://flaresolverr:8191
     env_file:
       - .env
     shm_size: "512mb"

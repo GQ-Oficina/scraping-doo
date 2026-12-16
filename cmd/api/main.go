@@ -149,6 +149,16 @@ func buildFetcher(logger *slog.Logger) (domain.HTMLFetcher, error) {
 		}
 		logger.Info("using rod browser fetcher", "browser_bin", cfg.BrowserBin, "headless", *cfg.Headless, "timeout", cfg.Timeout.String())
 		return fetcher.NewRodFetcher(cfg)
+	case "flaresolverr", "flare":
+		cfg := fetcher.FlareSolverrFetcherConfig{
+			BaseURL:           envOrDefault("FLARESOLVERR_URL", "http://localhost:8191"),
+			Timeout:           time.Duration(envInt("FLARESOLVERR_TIMEOUT_SECONDS", 90)) * time.Second,
+			Session:           envOrDefault("FLARESOLVERR_SESSION", "scrappy"),
+			HTTPClientTimeout: 30 * time.Second,
+			Logger:            logger,
+		}
+		logger.Info("using flaresolverr fetcher", "base_url", cfg.BaseURL, "timeout", cfg.Timeout.String(), "session_configured", cfg.Session != "")
+		return fetcher.NewFlareSolverrFetcher(cfg)
 	case "http", "":
 		return fetcher.NewHTTPFetcher(30*time.Second, os.Getenv("SCRAPER_USER_AGENT")), nil
 	default:
