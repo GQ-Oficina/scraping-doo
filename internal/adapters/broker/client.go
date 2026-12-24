@@ -270,11 +270,25 @@ func (c *Client) ImportListing(ctx context.Context, s Session, itemID string, re
 		return nil, &APIError{Status: http.StatusBadRequest, Code: "listing_unavailable"}
 	}
 
+	photos := make([]string, 0)
+	if rawPhotos, ok := listing["photos"].([]any); ok {
+		for _, p := range rawPhotos {
+			if u := asStr(p); u != "" {
+				photos = append(photos, u)
+			}
+		}
+	}
+	propImage := ""
+	if len(photos) > 0 && len(photos[0]) <= 255 {
+		propImage = photos[0]
+	}
+
 	payload := map[string]any{
 		"source":                "external",
 		"portal":                listing["portal"],
 		"sourceUrl":             listing["sourceUrl"],
 		"agentsId":              []string{s.ID},
+		"propPlanning":          "",
 		"propName":              strings.TrimSpace(asStr(listing["subCategory"]) + " " + asStr(listing["city"])),
 		"properBussines":        listing["properBussines"],
 		"properStatus":          "מגורים",
@@ -289,8 +303,10 @@ func (c *Client) ImportListing(ctx context.Context, s Session, itemID string, re
 		"floorInBuild":          asStr(listing["floorInBuild"]),
 		"allCheckBoxesSelected": listing["allCheckBoxesSelected"],
 		"propStatusActual":      "אקטואלי",
+		"propColor":             "#DCEBE2",
 		"dateEntry":             time.Now().UTC().Format("2006-01-02"),
-		"propsImages":           map[string]any{"discovery": listing["photos"]},
+		"propsImages":           map[string]any{"discovery": photos},
+		"propImage":             propImage,
 	}
 	if payload["allCheckBoxesSelected"] == nil {
 		payload["allCheckBoxesSelected"] = []any{}

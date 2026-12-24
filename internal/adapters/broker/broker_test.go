@@ -48,6 +48,7 @@ func TestBrokerClientAndHandler(t *testing.T) {
 	bridgeKey := strings.Repeat("k", 32)
 	var gotBridgeHeader string
 	var gotFollowUpBody map[string]any
+	var gotImportBody map[string]any
 	var contactPhoneType = "virtual"
 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +82,7 @@ func TestBrokerClientAndHandler(t *testing.T) {
 						"properBussines": "מוכר",
 						"isPrivateOwner": true,
 						"merchant":       false,
+						"photos":         []string{"https://img.yad2.co.il/1.jpg", "https://img.yad2.co.il/2.jpg"},
 					},
 					{
 						"id":             "madlan:agent",
@@ -110,6 +112,7 @@ func TestBrokerClientAndHandler(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&gotFollowUpBody)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/property/newProperty":
+			_ = json.NewDecoder(r.Body).Decode(&gotImportBody)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": testPropID})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/property/updateProperty/"+testPropID:
 			_ = json.NewEncoder(w).Encode(map[string]any{"verified": true})
@@ -199,6 +202,17 @@ func TestBrokerClientAndHandler(t *testing.T) {
 		mux.ServeHTTP(impRec2, impReq2)
 		if impRec2.Code != http.StatusOK {
 			t.Fatalf("expected 200 direct import, got %d (%s)", impRec2.Code, impRec2.Body.String())
+		}
+		if gotImportBody["propImage"] != "https://img.yad2.co.il/1.jpg" {
+			t.Fatalf("expected propImage set, got %+v", gotImportBody["propImage"])
+		}
+		if gotImportBody["propColor"] != "#DCEBE2" || gotImportBody["portal"] != "yad2" {
+			t.Fatalf("unexpected import metadata: %+v", gotImportBody)
+		}
+		propsImages, _ := gotImportBody["propsImages"].(map[string]any)
+		discoveryPhotos, _ := propsImages["discovery"].([]any)
+		if len(discoveryPhotos) != 2 {
+			t.Fatalf("expected 2 discovery photos, got %+v", propsImages)
 		}
 	})
 
