@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/gqsoftware/scrappy-doo/internal/adapters/apify"
+	"github.com/gqsoftware/scrappy-doo/internal/adapters/broker"
 	"github.com/gqsoftware/scrappy-doo/internal/adapters/fetcher"
 	httpadapter "github.com/gqsoftware/scrappy-doo/internal/adapters/http"
 	"github.com/gqsoftware/scrappy-doo/internal/adapters/parser"
@@ -96,11 +98,26 @@ func main() {
 			MaxAllowedPages:  envInt("MAX_ALLOWED_PAGES", 200),
 		},
 	)
+	registerApifyProviders(svc, logger)
+
+	brokerClient := broker.NewClient(broker.Config{
+		Origin:    os.Getenv("BROKER_ORIGIN"),
+		BridgeKey: os.Getenv("AIVY_BRIDGE_KEY"),
+	})
+	if brokerClient.Configured() {
+		logger.Info("Broker_BE bridge enabled", "origin", strings.TrimRight(os.Getenv("BROKER_ORIGIN"), "/"))
+	} else {
+		logger.Info("BROKER_ORIGIN or AIVY_BRIDGE_KEY not configured; /api/v1/broker/* disabled")
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/", httpadapter.NewHandler(svc).Routes())
+	broker.NewHandler(brokerClient).Register(mux)
 
 	port := envOrDefault("PORT", "5001")
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           httpadapter.NewHandler(svc).Routes(),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -241,4 +258,63 @@ func buildLogWriter() (io.Writer, *os.File, error) {
 		return nil, nil, err
 	}
 	return io.MultiWriter(os.Stdout, f), f, nil
+}
+
+func registerApifyProviders(svc *application.ScrapeService, logger *slog.Logger) {
+	token := strings.TrimSpace(os.Getenv("APIFY_TOKEN"))
+	if token == "" {
+		logger.Info("APIFY_TOKEN not set; Apify structured providers disabled")
+		return
+	}
+
+	client, err := apify.NewClient(apify.ClientConfig{
+		Token:   token,
+		BaseURL: os.Getenv("APIFY_BASE_URL"),
+		Timeout: time.Duration(envInt("APIFY_TIMEOUT_SECONDS", 120)) * time.Second,
+	})
+	if err != nil {
+		logger.Error("failed to initialize Apify client", "error", err)
+		return
+	}
+
+	guard := apify.NewRunGuard(apify.GuardConfig{
+		MonthlyBudgetCents: envInt("APIFY_MONTHLY_BUDGET_CENTS", 2500),
+		MaxRunCents:        envInt("APIFY_MAX_RUN_CENTS", 36),
+		Cooldown:           time.Duration(envInt("APIFY_COOLDOWN_MINUTES", 30)) * time.Minute,
+	})
+	maxItems := envInt("APIFY_MAX_ITEMS", 10)
+	includePhones := envBool("APIFY_INCLUDE_PHONES", false)
+
+	actors := []struct {
+		provider string
+		envKey   string
+	}{
+		{provider: apify.ProviderYad2, envKey: "APIFY_ACTOR_YAD2"},
+		{provider: apify.ProviderMadlan, envKey: "APIFY_ACTOR_MADLAN"},
+		{provider: apify.ProviderHomeless, envKey: "APIFY_ACTOR_HOMELESS"},
+	}
+
+	for _, entry := range actors {
+		actorID := strings.TrimSpace(os.Getenv(entry.envKey))
+		if actorID == "" {
+			continue
+		}
+		src, err := apify.NewSource(apify.SourceConfig{
+			Provider:      entry.provider,
+			ActorID:       actorID,
+			MaxItems:      maxItems,
+			IncludePhones: includePhones,
+			Runner:        client,
+			Guard:         guard,
+		})
+		if err != nil {
+			logger.Error("failed to initialize Apify provider", "provider", entry.provider, "error", err)
+			continue
+		}
+		if err := svc.RegisterStructuredSource(src); err != nil {
+			logger.Error("failed to register Apify provider", "provider", entry.provider, "error", err)
+			continue
+		}
+		logger.Info("registered Apify structured provider", "provider", entry.provider, "actor_id", actorID, "max_items", maxItems)
+	}
 }
