@@ -33,3 +33,24 @@ type JobStore interface {
 	Get(id string) (ScrapeJob, error)
 	Update(id string, fn func(*ScrapeJob)) error
 }
+
+// StructuredSource fetches normalized Property records directly from a JSON/API
+// provider (e.g. an Apify Actor or external feed) without HTML parsing.
+type StructuredSource interface {
+	Name() string
+	MatchesURL(rawURL string) bool
+	FetchProperties(ctx context.Context, req ScrapeRequest) ([]Property, error)
+}
+
+// RequestValidator is an optional interface implemented by StructuredSource
+// adapters that want to reject invalid, rate-limited, or over-budget requests
+// synchronously before a background job is enqueued.
+type RequestValidator interface {
+	Validate(req ScrapeRequest) error
+}
+
+// ProviderInfo describes a registered scraping source exposed for inspection.
+type ProviderInfo struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"` // "html" | "structured"
+}

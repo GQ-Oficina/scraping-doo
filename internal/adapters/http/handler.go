@@ -23,6 +23,7 @@ func NewHandler(service *application.ScrapeService) *Handler {
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealth)
+	mux.HandleFunc("GET /api/v1/providers", h.handleProviders)
 	mux.HandleFunc("POST /api/v1/scrapes", h.handleStartScrape)
 	mux.HandleFunc("GET /api/v1/scrapes/{id}", h.handleGetScrape)
 	return mux
@@ -30,6 +31,10 @@ func (h *Handler) Routes() http.Handler {
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleProviders(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"providers": h.service.Providers()})
 }
 
 func (h *Handler) handleStartScrape(w http.ResponseWriter, r *http.Request) {
@@ -45,11 +50,18 @@ func (h *Handler) handleStartScrape(w http.ResponseWriter, r *http.Request) {
 
 	job, err := h.service.StartScrape(req)
 	if err != nil {
-		if errors.Is(err, domain.ErrInvalidInput) {
+		switch {
+		case errors.Is(err, domain.ErrInvalidInput):
 			writeError(w, http.StatusBadRequest, err.Error())
-			return
+		case errors.Is(err, domain.ErrCooldownActive):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, domain.ErrBudgetExceeded):
+			writeError(w, http.StatusTooManyRequests, err.Error())
+		case errors.Is(err, domain.ErrProviderUnavailable):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to enqueue scrape job")
 		}
-		writeError(w, http.StatusInternalServerError, "failed to enqueue scrape job")
 		return
 	}
 

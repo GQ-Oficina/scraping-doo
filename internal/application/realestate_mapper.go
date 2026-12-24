@@ -234,7 +234,38 @@ func classifyProperty(prop domain.Property) propertyClassification {
 	n := strings.ToLower(strings.TrimSpace(prop.Name))
 
 	switch {
-	case strings.Contains(t, "condo") || strings.Contains(t, "apartment"):
+	case strings.Contains(t, "פנטהאוז"):
+		return propertyClassification{"RESIDENTIAL", "APARTMENT", "APARTMENT_PENTHOUSE", "APARTAMENTO", "APT"}
+	case strings.Contains(t, "דופלקס"):
+		return propertyClassification{"RESIDENTIAL", "APARTMENT", "APARTMENT_DUPLEX", "APARTAMENTO", "APT"}
+	case strings.Contains(t, "טריפלקס"):
+		return propertyClassification{"RESIDENTIAL", "APARTMENT", "APARTMENT_TRIPLEX", "APARTAMENTO", "APT"}
+	case strings.Contains(t, "דירת גן"):
+		return propertyClassification{"RESIDENTIAL", "APARTMENT", "APARTMENT_GARDEN", "APARTAMENTO", "APT"}
+	case strings.Contains(t, "דירה") || strings.Contains(t, "סטודיו"):
+		return propertyClassification{"RESIDENTIAL", "APARTMENT", "APARTMENT_STANDARD", "APARTAMENTO", "APT"}
+	case strings.Contains(t, "וילה"):
+		return propertyClassification{"RESIDENTIAL", "LANDED_HOUSE", "LANDED_HOUSE_VILLA", "CASA", "LND"}
+	case strings.Contains(t, "דו משפחתי"):
+		return propertyClassification{"RESIDENTIAL", "LANDED_HOUSE", "LANDED_HOUSE_TWO_FAMILY", "CASA", "LND"}
+	case strings.Contains(t, "קוטג"):
+		return propertyClassification{"RESIDENTIAL", "LANDED_HOUSE", "LANDED_HOUSE_COTTAGE", "CASA", "LND"}
+	case strings.Contains(t, "בית פרטי"):
+		return propertyClassification{"RESIDENTIAL", "LANDED_HOUSE", "LANDED_HOUSE_UNIT", "CASA", "LND"}
+	case strings.Contains(t, "משק") || strings.Contains(t, "נחלה"):
+		return propertyClassification{"RESIDENTIAL", "LANDED_HOUSE", "LANDED_HOUSE_FARM", "FINCA", "LND"}
+	case strings.Contains(t, "מגרש"):
+		return propertyClassification{"PLOT", "PLOT", "PLOT_BUILDABLE", "TERRENO", "PLB"}
+	case strings.Contains(t, "משרד"):
+		return propertyClassification{"COMMERCIAL", "OFFICE", "OFFICE_OFFICES", "OFICINA", "OFFICE"}
+	case strings.Contains(t, "מחסן") || strings.Contains(t, "תעשיה"):
+		return propertyClassification{"COMMERCIAL", "INDUSTRY", "INDUSTRY_WAREHOUSE", "BODEGA", "INDUSTRY"}
+	case strings.Contains(t, "חניה"):
+		return propertyClassification{"COMMERCIAL", "RETAIL_SERVICES", "RETAIL_SERVICES_PARKING", "LOCAL", "OPEN"}
+	case strings.Contains(t, "מסחרי") || strings.Contains(t, "חנות"):
+		return propertyClassification{"COMMERCIAL", "RETAIL_SERVICES", "RETAIL_SERVICES_SHOP", "LOCAL", "RETAIL"}
+
+	case strings.Contains(t, "condo") || strings.Contains(t, "apartment") || strings.Contains(t, "flat"):
 		if strings.Contains(s, "penthouse") || strings.Contains(n, "penthouse") || strings.Contains(n, " ph") {
 			return propertyClassification{"RESIDENTIAL", "APARTMENT", "APARTMENT_PENTHOUSE", "APARTAMENTO", "APT"}
 		}
@@ -289,6 +320,12 @@ func classifyProperty(prop domain.Property) propertyClassification {
 
 func inferListingType(rawType, status, sourceURL string) string {
 	combined := strings.ToLower(rawType + " " + status + " " + sourceURL)
+	if strings.Contains(combined, "משכיר") || strings.Contains(combined, "להשכרה") || strings.Contains(combined, "שכירות") {
+		return "RENT"
+	}
+	if strings.Contains(combined, "מוכר") || strings.Contains(combined, "למכירה") {
+		return "SALE"
+	}
 	if strings.Contains(combined, "rental") || strings.Contains(combined, "lease") || strings.Contains(combined, "for rent") {
 		return "RENT"
 	}
@@ -377,18 +414,28 @@ func populateLocationFields(dst map[string]any, prop domain.Property) {
 }
 
 func populateDimensionAndBuildingFields(dst map[string]any, prop domain.Property) {
-	if sqft, ok := parseAreaSqFt(prop); ok && sqft > 0 {
+	if sqm, ok := parseFirstNumber(combinedMap(prop.Attributes, prop.GeneralFeatures), "Built Area Sqm", "Area Sqm"); ok && sqm > 0 {
+		sqm = round2(sqm)
+		dst["builtAreaSqm"] = sqm
+		dst["usableAreaSqm"] = sqm
+	} else if sqft, ok := parseAreaSqFt(prop); ok && sqft > 0 {
 		sqm := round2(sqft * sqFtToSqM)
 		dst["builtAreaSqm"] = sqm
 		dst["usableAreaSqm"] = sqm
 	}
-	if usableSqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Usable Area", "Net Living Area"); ok && usableSqFt > 0 {
+	if usableSqm, ok := parseFirstNumber(prop.GeneralFeatures, "Usable Area Sqm"); ok && usableSqm > 0 {
+		dst["usableAreaSqm"] = round2(usableSqm)
+	} else if usableSqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Usable Area", "Net Living Area"); ok && usableSqFt > 0 {
 		dst["usableAreaSqm"] = round2(usableSqFt * sqFtToSqM)
 	}
-	if gardenSqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Garden Area", "Patio Area"); ok && gardenSqFt > 0 {
+	if gardenSqm, ok := parseFirstNumber(prop.GeneralFeatures, "Garden Area Sqm"); ok && gardenSqm > 0 {
+		dst["gardenAreaSqm"] = round2(gardenSqm)
+	} else if gardenSqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Garden Area", "Patio Area"); ok && gardenSqFt > 0 {
 		dst["gardenAreaSqm"] = round2(gardenSqFt * sqFtToSqM)
 	}
-	if balconySqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Balcony Area", "Terrace Area"); ok && balconySqFt > 0 {
+	if balconySqm, ok := parseFirstNumber(prop.GeneralFeatures, "Balcony Area Sqm"); ok && balconySqm > 0 {
+		dst["balconyAreaSqm"] = round2(balconySqm)
+	} else if balconySqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Balcony Area", "Terrace Area"); ok && balconySqFt > 0 {
 		dst["balconyAreaSqm"] = round2(balconySqFt * sqFtToSqM)
 	}
 	if basementSqFt, ok := parseFirstNumber(prop.GeneralFeatures, "Basement Area"); ok && basementSqFt > 0 {
@@ -501,16 +548,16 @@ func extractAllowedFeatures(prop domain.Property, variant string) []string {
 		keywords []string
 	}
 	rules := []rule{
-		{code: "FURNITURE", keywords: []string{"furnished", "turnkey"}},
-		{code: "SOLAR_HEATER", keywords: []string{"solar"}},
+		{code: "FURNITURE", keywords: []string{"furnished", "turnkey", "מרוהט"}},
+		{code: "SOLAR_HEATER", keywords: []string{"solar", "דוד שמש"}},
 		{code: "PARENTS_SUITE", keywords: []string{"primary suite", "master suite", "in-law"}},
-		{code: "AIR_CONDITIONING", keywords: []string{"central air", "air conditioning", "a/c"}},
-		{code: "STORAGE_ROOM", keywords: []string{"storage", "walk-in closet"}},
-		{code: "SAFE_ROOM", keywords: []string{"safe room", "panic room"}},
-		{code: "ACCESSIBLE", keywords: []string{"accessible", "wheelchair", "ada ", "elevator"}},
-		{code: "WINDOW_BARS", keywords: []string{"window bars", "security bars"}},
-		{code: "BUILDING_COMMITTEE", keywords: []string{"hoa", "association", "condo board"}},
-		{code: "ELEVATOR", keywords: []string{"elevator"}},
+		{code: "AIR_CONDITIONING", keywords: []string{"central air", "air conditioning", "a/c", "מיזוג", "מזגן"}},
+		{code: "STORAGE_ROOM", keywords: []string{"storage", "walk-in closet", "מחסן"}},
+		{code: "SAFE_ROOM", keywords: []string{"safe room", "panic room", "ממ״ד", "ממד"}},
+		{code: "ACCESSIBLE", keywords: []string{"accessible", "wheelchair", "ada ", "elevator", "נגיש", "מעלית"}},
+		{code: "WINDOW_BARS", keywords: []string{"window bars", "security bars", "סורגים"}},
+		{code: "BUILDING_COMMITTEE", keywords: []string{"hoa", "association", "condo board", "ועד בית"}},
+		{code: "ELEVATOR", keywords: []string{"elevator", "מעלית"}},
 		{code: "INTERNET", keywords: []string{"internet", "fiber", "high speed"}},
 		{code: "LOADING_ACCESS", keywords: []string{"loading dock", "truck"}},
 		{code: "FENCED", keywords: []string{"fenced", "gated", "security gate"}},
@@ -573,19 +620,19 @@ func buildDraftExtras(prop domain.Property, cls propertyClassification) map[stri
 		}
 	}
 
-	setBoolIfDetected("terraceBalcony", containsAny(corpus, []string{"terrace", "balcony", "patio", "porch", "lanai"}))
+	setBoolIfDetected("terraceBalcony", containsAny(corpus, []string{"terrace", "balcony", "patio", "porch", "lanai", "מרפסת"}))
 	setBoolIfDetected("serviceRoom", containsAny(corpus, []string{"maid", "service room", "staff quarters", "cuarto de servicio"}))
-	setBoolIfDetected("propertyStorage", containsAny(corpus, []string{"storage", "warehouse", "bodega"}))
-	setBoolIfDetected("elevator", containsAny(corpus, []string{"elevator", "lift"}))
+	setBoolIfDetected("propertyStorage", containsAny(corpus, []string{"storage", "warehouse", "bodega", "מחסן"}))
+	setBoolIfDetected("elevator", containsAny(corpus, []string{"elevator", "lift", "מעלית"}))
 	setBoolIfDetected("isInComplex", cls.variant == "APT" || containsAny(corpus, []string{"gated", "community", "condominium", "townhouse", "complex"}))
-	setBoolIfDetected("hasPool", containsAny(corpus, []string{"pool", "in ground"}))
-	setBoolIfDetected("hasGarden", containsAny(corpus, []string{"garden", "yard", "lawn"}))
+	setBoolIfDetected("hasPool", containsAny(corpus, []string{"pool", "in ground", "בריכה"}))
+	setBoolIfDetected("hasGarden", containsAny(corpus, []string{"garden", "yard", "lawn", "גינה"}))
 	setBoolIfDetected("hasGym", containsAny(corpus, []string{"gym", "fitness"}))
 	setBoolIfDetected("backupGenerator", containsAny(corpus, []string{"generator", "backup power"}))
 	setBoolIfDetected("security24h", containsAny(corpus, []string{"security gate", "24h", "24-hour", "guard", "doorman"}))
 	setBoolIfDetected("concierge", containsAny(corpus, []string{"concierge", "valet", "doorman"}))
 	setBoolIfDetected("petFriendly", containsAny(corpus, []string{"pet friendly", "pets allowed", "pets ok"}))
-	setBoolIfDetected("furnished", containsAny(corpus, []string{"furnished", "turnkey"}))
+	setBoolIfDetected("furnished", containsAny(corpus, []string{"furnished", "turnkey", "מרוהט"}))
 	setBoolIfDetected("utilitiesIncluded", containsAny(corpus, []string{"utilities included", "water included"}))
 	setBoolIfDetected("acceptsMortgage", containsAny(strings.ToLower(prop.GeneralFeatures["Listing Terms"]), []string{"conventional", "fha", "va", "financing", "mortgage"}))
 
@@ -726,7 +773,19 @@ func extractCountryCode(prop domain.Property) string {
 	if c := strings.TrimSpace(prop.GeneralFeatures["Country"]); len(c) == 2 {
 		return strings.ToUpper(c)
 	}
+	if strings.EqualFold(strings.TrimSpace(prop.Currency), "ILS") || hasHebrewText(prop.PropertyType+prop.ListingStatus) {
+		return "IL"
+	}
 	return "US"
+}
+
+func hasHebrewText(s string) bool {
+	for _, r := range s {
+		if r >= 0x0590 && r <= 0x05FF {
+			return true
+		}
+	}
+	return false
 }
 
 func extractStreetAndHouseNumber(name string) (houseNum, street string) {

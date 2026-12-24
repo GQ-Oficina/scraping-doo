@@ -10,6 +10,12 @@ var (
 	ErrNotFound = errors.New("resource not found")
 	// ErrInvalidInput indicates invalid caller-supplied input.
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrBudgetExceeded indicates a provider cannot run due to a spending cap.
+	ErrBudgetExceeded = errors.New("provider budget exceeded")
+	// ErrCooldownActive indicates a request is blocked by a cooldown or active run.
+	ErrCooldownActive = errors.New("provider cooldown or run already active")
+	// ErrProviderUnavailable indicates an upstream provider is unconfigured or unreachable.
+	ErrProviderUnavailable = errors.New("provider unavailable")
 )
 
 // ListingItem represents a summary entry extracted from a search results page.
@@ -152,17 +158,20 @@ const (
 
 // ScrapeRequest defines the input parameters to start a listing scrape job.
 type ScrapeRequest struct {
-	URL          string  `json:"url"`
-	AccountID    string  `json:"accountId"`
-	CategoryID   *string `json:"categoryId,omitempty"`
-	AssignedToID *string `json:"assignedToId,omitempty"`
-	MaxPages     int     `json:"maxPages,omitempty"`
-	ScrapeAll    bool    `json:"scrapeAll,omitempty"`
+	URL          string         `json:"url"`
+	Provider     string         `json:"provider,omitempty"`
+	Filters      map[string]any `json:"filters,omitempty"`
+	AccountID    string         `json:"accountId"`
+	CategoryID   *string        `json:"categoryId,omitempty"`
+	AssignedToID *string        `json:"assignedToId,omitempty"`
+	MaxPages     int            `json:"maxPages,omitempty"`
+	ScrapeAll    bool           `json:"scrapeAll,omitempty"`
 }
 
 // ScrapeJob tracks progress and outcomes for an asynchronous scrape execution.
 type ScrapeJob struct {
 	ID             string     `json:"id"`
+	Provider       string     `json:"provider,omitempty"`
 	Status         JobStatus  `json:"status"`
 	SourceURL      string     `json:"sourceUrl"`
 	AccountID      string     `json:"accountId"`

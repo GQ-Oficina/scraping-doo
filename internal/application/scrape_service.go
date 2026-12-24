@@ -35,6 +35,10 @@ type ScrapeService struct {
 
 	baseCtx context.Context
 	wg      sync.WaitGroup
+
+	sourcesMu         sync.RWMutex
+	structuredSources map[string]domain.StructuredSource
+	sourceOrder       []string
 }
 
 // NewScrapeService constructs a ScrapeService with safe concurrency defaults.
@@ -71,16 +75,65 @@ func NewScrapeService(
 		repo:    repo,
 		jobs:    jobs,
 		logger:  logger,
-		cfg:     cfg,
-		baseCtx: baseCtx,
+		cfg:               cfg,
+		baseCtx:           baseCtx,
+		structuredSources: make(map[string]domain.StructuredSource),
 	}
+}
+
+// RegisterStructuredSource registers a JSON/API property source alongside the
+// default HTML scraping pipeline.
+func (s *ScrapeService) RegisterStructuredSource(source domain.StructuredSource) error {
+	if source == nil {
+		return fmt.Errorf("%w: structured source is required", domain.ErrInvalidInput)
+	}
+	name := normalizeProviderName(source.Name())
+	if name == "" {
+		return fmt.Errorf("%w: structured source name is required", domain.ErrInvalidInput)
+	}
+	if s.parser != nil && name == normalizeProviderName(s.parser.SourceName()) {
+		return fmt.Errorf("%w: provider %q conflicts with HTML source", domain.ErrInvalidInput, source.Name())
+	}
+
+	s.sourcesMu.Lock()
+	defer s.sourcesMu.Unlock()
+	if _, exists := s.structuredSources[name]; !exists {
+		s.sourceOrder = append(s.sourceOrder, name)
+	}
+	s.structuredSources[name] = source
+	return nil
+}
+
+// Providers returns all registered scraping sources (HTML and structured).
+func (s *ScrapeService) Providers() []domain.ProviderInfo {
+	s.sourcesMu.RLock()
+	defer s.sourcesMu.RUnlock()
+
+	out := make([]domain.ProviderInfo, 0, len(s.sourceOrder)+1)
+	if s.parser != nil {
+		out = append(out, domain.ProviderInfo{
+			Name: s.parser.SourceName(),
+			Kind: "html",
+		})
+	}
+	for _, key := range s.sourceOrder {
+		if src, ok := s.structuredSources[key]; ok {
+			out = append(out, domain.ProviderInfo{
+				Name: src.Name(),
+				Kind: "structured",
+			})
+		}
+	}
+	return out
 }
 
 // StartScrape validates the request, registers an async job, and starts background processing.
 func (s *ScrapeService) StartScrape(req domain.ScrapeRequest) (domain.ScrapeJob, error) {
-	if err := s.validateRequest(&req); err != nil {
+	structured, providerName, err := s.validateRequest(&req)
+	if err != nil {
 		return domain.ScrapeJob{}, err
 	}
+	req.Provider = providerName
 
 	jobID, err := newJobID()
 	if err != nil {
@@ -90,6 +143,7 @@ func (s *ScrapeService) StartScrape(req domain.ScrapeRequest) (domain.ScrapeJob,
 	now := time.Now().UTC()
 	job := domain.ScrapeJob{
 		ID:        jobID,
+		Provider:  providerName,
 		Status:    domain.JobStatusPending,
 		SourceURL: req.URL,
 		AccountID: req.AccountID,
@@ -103,6 +157,10 @@ func (s *ScrapeService) StartScrape(req domain.ScrapeRequest) (domain.ScrapeJob,
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if structured != nil {
+			s.executeStructuredJob(s.baseCtx, jobID, req, structured)
+			return
+		}
 		s.executeJob(s.baseCtx, jobID, req)
 	}()
 
@@ -122,16 +180,36 @@ func (s *ScrapeService) Wait() {
 	s.wg.Wait()
 }
 
-func (s *ScrapeService) validateRequest(req *domain.ScrapeRequest) error {
+func (s *ScrapeService) validateRequest(req *domain.ScrapeRequest) (domain.StructuredSource, string, error) {
 	req.URL = strings.TrimSpace(req.URL)
+	req.Provider = strings.TrimSpace(req.Provider)
 	req.AccountID = strings.TrimSpace(req.AccountID)
 
-	parsed, err := url.Parse(req.URL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("%w: valid http/https url is required", domain.ErrInvalidInput)
-	}
 	if req.AccountID == "" {
-		return fmt.Errorf("%w: accountId is required", domain.ErrInvalidInput)
+		return nil, "", fmt.Errorf("%w: accountId is required", domain.ErrInvalidInput)
+	}
+
+	structured, providerName, err := s.resolveSource(*req)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if structured != nil {
+		if req.URL != "" {
+			if err := validateHTTPURL(req.URL); err != nil {
+				return nil, "", err
+			}
+		}
+		if validator, ok := structured.(domain.RequestValidator); ok {
+			if err := validator.Validate(*req); err != nil {
+				return nil, "", err
+			}
+		}
+		return structured, providerName, nil
+	}
+
+	if err := validateHTTPURL(req.URL); err != nil {
+		return nil, "", err
 	}
 	if req.ScrapeAll || req.MaxPages <= 0 {
 		if !req.ScrapeAll && s.cfg.DefaultMaxPages > 0 {
@@ -143,7 +221,51 @@ func (s *ScrapeService) validateRequest(req *domain.ScrapeRequest) error {
 	if req.MaxPages > s.cfg.MaxAllowedPages {
 		req.MaxPages = s.cfg.MaxAllowedPages
 	}
+	return nil, providerName, nil
+}
+
+func (s *ScrapeService) resolveSource(req domain.ScrapeRequest) (domain.StructuredSource, string, error) {
+	htmlName := ""
+	if s.parser != nil {
+		htmlName = s.parser.SourceName()
+	}
+
+	s.sourcesMu.RLock()
+	defer s.sourcesMu.RUnlock()
+
+	if req.Provider != "" {
+		key := normalizeProviderName(req.Provider)
+		if htmlName != "" && key == normalizeProviderName(htmlName) {
+			return nil, htmlName, nil
+		}
+		if src, ok := s.structuredSources[key]; ok {
+			return src, src.Name(), nil
+		}
+		return nil, "", fmt.Errorf("%w: unknown provider %q", domain.ErrInvalidInput, req.Provider)
+	}
+
+	for _, key := range s.sourceOrder {
+		if src, ok := s.structuredSources[key]; ok && req.URL != "" && src.MatchesURL(req.URL) {
+			return src, src.Name(), nil
+		}
+	}
+
+	if htmlName == "" {
+		return nil, "", fmt.Errorf("%w: no default HTML provider configured", domain.ErrProviderUnavailable)
+	}
+	return nil, htmlName, nil
+}
+
+func validateHTTPURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("%w: valid http/https url is required", domain.ErrInvalidInput)
+	}
 	return nil
+}
+
+func normalizeProviderName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 type listingPageURLBuilder interface {
@@ -245,17 +367,7 @@ func (s *ScrapeService) executeJob(ctx context.Context, jobID string, req domain
 		currentURL = page.NextPageURL
 	}
 
-	_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
-		now := time.Now().UTC()
-		j.UpdatedAt = now
-		j.CompletedAt = &now
-		if j.TotalFound > 0 && j.Succeeded == 0 && j.Failed > 0 {
-			j.Status = domain.JobStatusFailed
-			j.ErrorMessage = "all property items failed to process"
-			return
-		}
-		j.Status = domain.JobStatusCompleted
-	})
+	s.finalizeJob(jobID)
 }
 
 func (s *ScrapeService) fetchAndParsePageWithRetry(ctx context.Context, pageURL string, maxAttempts int) (domain.ListingPage, error) {
@@ -374,6 +486,107 @@ func (s *ScrapeService) processItemsConcurrently(
 	workers.Wait()
 }
 
+func (s *ScrapeService) executeStructuredJob(
+	ctx context.Context,
+	jobID string,
+	req domain.ScrapeRequest,
+	source domain.StructuredSource,
+) {
+	_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
+		j.Status = domain.JobStatusRunning
+		j.UpdatedAt = time.Now().UTC()
+	})
+
+	props, err := source.FetchProperties(ctx, req)
+	if err != nil {
+		s.failJob(jobID, fmt.Sprintf("fetch properties: %v", err))
+		return
+	}
+
+	_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
+		j.TotalResults = len(props)
+		j.TotalFound = len(props)
+		j.EstimatedPages = 1
+		j.PagesProcessed = 1
+		j.UpdatedAt = time.Now().UTC()
+	})
+
+	s.processPropertiesConcurrently(ctx, jobID, req, props, source.Name())
+	s.finalizeJob(jobID)
+}
+
+func (s *ScrapeService) finalizeJob(jobID string) {
+	_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
+		now := time.Now().UTC()
+		j.UpdatedAt = now
+		j.CompletedAt = &now
+		if j.TotalFound > 0 && j.Succeeded == 0 && j.Failed > 0 {
+			j.Status = domain.JobStatusFailed
+			j.ErrorMessage = "all property items failed to process"
+			return
+		}
+		j.Status = domain.JobStatusCompleted
+	})
+}
+
+func (s *ScrapeService) processPropertiesConcurrently(
+	ctx context.Context,
+	jobID string,
+	req domain.ScrapeRequest,
+	props []domain.Property,
+	defaultSource string,
+) {
+	if len(props) == 0 {
+		return
+	}
+
+	jobsCh := make(chan domain.Property)
+	var workers sync.WaitGroup
+	workerCount := s.cfg.ItemConcurrency
+	if len(props) < workerCount {
+		workerCount = len(props)
+	}
+
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for prop := range jobsCh {
+				uploadedCount, err := s.persistProperty(ctx, req, prop, defaultSource)
+				_ = s.jobs.Update(jobID, func(j *domain.ScrapeJob) {
+					j.Processed++
+					j.UpdatedAt = time.Now().UTC()
+					if err != nil {
+						j.Failed++
+						if len(j.ItemErrors) < 50 {
+							ref := prop.SourceURL
+							if ref == "" {
+								ref = prop.ExternalID
+							}
+							j.ItemErrors = append(j.ItemErrors, fmt.Sprintf("%s: %v", ref, err))
+						}
+						return
+					}
+					j.Succeeded++
+					j.ImagesSaved += uploadedCount
+				})
+			}
+		}()
+	}
+
+	for _, prop := range props {
+		select {
+		case <-ctx.Done():
+			close(jobsCh)
+			workers.Wait()
+			return
+		case jobsCh <- prop:
+		}
+	}
+	close(jobsCh)
+	workers.Wait()
+}
+
 func (s *ScrapeService) processSingleItem(
 	ctx context.Context,
 	req domain.ScrapeRequest,
@@ -392,8 +605,20 @@ func (s *ScrapeService) processSingleItem(
 	if prop.ExternalID == "" {
 		prop.ExternalID = item.ExternalID
 	}
+	return s.persistProperty(ctx, req, prop, s.parser.SourceName())
+}
+
+func (s *ScrapeService) persistProperty(
+	ctx context.Context,
+	req domain.ScrapeRequest,
+	prop domain.Property,
+	defaultSource string,
+) (int, error) {
+	if strings.TrimSpace(prop.ExternalID) == "" {
+		return 0, fmt.Errorf("%w: property externalId is required", domain.ErrInvalidInput)
+	}
 	if prop.ExternalSource == "" {
-		prop.ExternalSource = s.parser.SourceName()
+		prop.ExternalSource = defaultSource
 	}
 
 	keyPrefix := path.Join("products", sanitizeKeySegment(req.AccountID), sanitizeKeySegment(prop.ExternalSource), sanitizeKeySegment(prop.ExternalID))
