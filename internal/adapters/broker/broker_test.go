@@ -49,6 +49,8 @@ func TestBrokerClientAndHandler(t *testing.T) {
 	var gotBridgeHeader string
 	var gotFollowUpBody map[string]any
 	var gotImportBody map[string]any
+	var existingProps []map[string]any
+	var newPropertyCalls int
 	var contactPhoneType = "virtual"
 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +113,14 @@ func TestBrokerClientAndHandler(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/discovery/contact":
 			_ = json.NewDecoder(r.Body).Decode(&gotFollowUpBody)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/property/propertiesByAgentId/"+testAgentID:
+			if existingProps == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(existingProps)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/property/newProperty":
+			newPropertyCalls++
 			_ = json.NewDecoder(r.Body).Decode(&gotImportBody)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": testPropID})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/property/updateProperty/"+testPropID:
@@ -213,6 +222,60 @@ func TestBrokerClientAndHandler(t *testing.T) {
 		discoveryPhotos, _ := propsImages["discovery"].([]any)
 		if len(discoveryPhotos) != 2 {
 			t.Fatalf("expected 2 discovery photos, got %+v", propsImages)
+		}
+	})
+
+	t.Run("deduplicates import by sourceUrl ignoring missingFromSaas", func(t *testing.T) {
+		const dupID = "00000000-0000-4000-8000-000000000099"
+		cases := []struct {
+			name          string
+			props         []map[string]any
+			wantID        string
+			wantPostCalls int
+		}{
+			{
+				name: "returns existing property without posting",
+				props: []map[string]any{
+					{"id": dupID, "sourceUrl": "https://www.yad2.co.il/item/ok"},
+				},
+				wantID:        dupID,
+				wantPostCalls: 0,
+			},
+			{
+				name: "ignores missingFromSaas match and imports again",
+				props: []map[string]any{
+					{"id": dupID, "sourceUrl": "https://www.yad2.co.il/item/ok", "missingFromSaas": true},
+				},
+				wantID:        testPropID,
+				wantPostCalls: 1,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				existingProps = tc.props
+				newPropertyCalls = 0
+				t.Cleanup(func() { existingProps = nil })
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/import",
+					bytes.NewBufferString(`{"itemId":"yad2:ok","reviewed":true,"includeContact":false}`))
+				req.Header.Set("Authorization", "Bearer saas-jwt")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("got %d (%s), want 200", rec.Code, rec.Body.String())
+				}
+				var got map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if got["id"] != tc.wantID {
+					t.Fatalf("got id %v, want %v", got["id"], tc.wantID)
+				}
+				if newPropertyCalls != tc.wantPostCalls {
+					t.Fatalf("got %d POST newProperty calls, want %d", newPropertyCalls, tc.wantPostCalls)
+				}
+			})
 		}
 	})
 

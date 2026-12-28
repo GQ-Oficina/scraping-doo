@@ -270,6 +270,19 @@ func (c *Client) ImportListing(ctx context.Context, s Session, itemID string, re
 		return nil, &APIError{Status: http.StatusBadRequest, Code: "listing_unavailable"}
 	}
 
+	// Match AIVY-SaaS v1.1.1: avoid creating duplicate drafts for the same sourceUrl.
+	if sourceURL := strings.TrimSpace(asStr(listing["sourceUrl"])); sourceURL != "" {
+		props, err := c.listProperties(ctx, s)
+		if err != nil {
+			return nil, err
+		}
+		for _, existing := range props {
+			if strings.TrimSpace(asStr(existing["sourceUrl"])) == sourceURL {
+				return existing, nil
+			}
+		}
+	}
+
 	photos := make([]string, 0)
 	if rawPhotos, ok := listing["photos"].([]any); ok {
 		for _, p := range rawPhotos {
@@ -339,6 +352,40 @@ func (c *Client) ImportListing(ctx context.Context, s Session, itemID string, re
 		return nil, &APIError{Status: status, Code: fmt.Sprintf("broker_%d", status)}
 	}
 	return data, nil
+}
+
+// listProperties fetches GET /api/property/propertiesByAgentId/:agentId, ignoring missingFromSaas entries.
+func (c *Client) listProperties(ctx context.Context, s Session) ([]map[string]any, error) {
+	if err := c.assertConfigured(); err != nil {
+		return nil, err
+	}
+	raw, status, err := c.do(ctx, http.MethodGet, "property/propertiesByAgentId/"+url.PathEscape(s.ID), map[string]string{
+		"Authorization": "Bearer " + s.Token,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusNotFound {
+		return nil, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, &APIError{Status: status, Code: fmt.Sprintf("broker_%d", status)}
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var all []map[string]any
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, &APIError{Status: http.StatusBadGateway, Code: "invalid_properties_response"}
+	}
+	out := make([]map[string]any, 0, len(all))
+	for _, p := range all {
+		if missing, ok := asBool(p["missingFromSaas"]); ok && missing {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // VerifyListing calls PUT /api/property/updateProperty/:id after owner confirmation.
