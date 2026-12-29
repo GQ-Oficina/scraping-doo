@@ -6,6 +6,7 @@ var allowedPrivatePortals = map[string]bool{
 	"yad2":     true,
 	"madlan":   true,
 	"homeless": true,
+	"facebook": true,
 }
 
 // IsPrivateOwnerListing enforces the permanent AIVY Discovery rule: private
@@ -65,6 +66,20 @@ func IsPrivateOwnerListing(item map[string]any, requireExplicitProof bool) bool 
 		}
 		lb := strings.ToLower(asStr(item["listedBy"]))
 		return lb == "private" && asStr(item["agency"]) == ""
+	case "facebook":
+		_, hasOwner := item["isPrivateOwner"]
+		_, hasType := item["contactType"]
+		_, hasListed := item["listedBy"]
+		if !hasOwner && !hasType && !hasListed {
+			return !requireExplicitProof
+		}
+		if isPrivate, ok := asBool(item["isPrivateOwner"]); ok && isPrivate {
+			return true
+		}
+		if strings.ToLower(asStr(item["contactType"])) == "private" {
+			return true
+		}
+		return strings.ToLower(asStr(item["listedBy"])) == "private"
 	default:
 		return false
 	}

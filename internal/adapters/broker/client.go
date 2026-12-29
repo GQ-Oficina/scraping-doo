@@ -17,7 +17,7 @@ import (
 
 var (
 	uuidRegex       = regexp.MustCompile(`(?i)^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$`)
-	listingIDRegex  = regexp.MustCompile(`^(?:madlan|yad2|homeless):[a-zA-Z0-9_-]{1,100}$`)
+	listingIDRegex  = regexp.MustCompile(`^(?:madlan|yad2|homeless|facebook):[a-zA-Z0-9_-]{1,100}$`)
 	followUpStages  = map[string]bool{
 		"new": true, "pending": true, "contacted": true, "unanswered": true,
 		"interested": true, "visit": true, "discarded": true,
